@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self';
+    script-src 'self' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net;
+    style-src 'self' 'unsafe-inline';
+    img-src 'self' blob: data:;
+    connect-src 'self' blob: data: https://cdn.jsdelivr.net https://huggingface.co https://*.hf.co;
+    worker-src 'self' blob: https://cdn.jsdelivr.net;
+    object-src 'none'">
+  <title>公文與預算書檢誤 — 純文本校對工具</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 56rem; margin: 0 auto; padding: 1.25rem; line-height: 1.75; }
+    h1 { margin: 0 0 .25rem; font-size: 1.55rem; }
+    .sub { margin: 0 0 .75rem; color: light-dark(#555, #aaa); font-size: .95rem; }
+    textarea, #view { box-sizing: border-box; width: 100%; min-height: 52vh; padding: .85rem; font: inherit; font-size: 1.04rem;
+      border: 1px solid #8886; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .bar { display: flex; flex-wrap: wrap; gap: .5rem .75rem; align-items: center; margin: .65rem 0; }
+    .bar.opts { padding: .5rem .75rem; border-radius: 8px; background: light-dark(#f4f6fa, #1b1f2a); border: 1px solid #8883; font-size: .92rem; }
+    .bar label { display: inline-flex; align-items: center; gap: .3rem; }
+    input[type="number"] { width: 4.2rem; padding: .15rem .3rem; font: inherit; }
+    button { padding: .35rem .7rem; font: inherit; font-size: .92rem; border-radius: 6px; border: 1px solid #8886;
+      background: light-dark(#fff, #242936); cursor: pointer; }
+    button.primary { background: light-dark(#2557d6, #3d6ef0); color: #fff; border-color: transparent; font-weight: 600; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    #status { color: light-dark(#555, #aaa); font-size: .9rem; }
+    .legend { display: flex; flex-wrap: wrap; gap: .35rem .9rem; margin: .4rem 0 .7rem; font-size: .92rem; }
+    .err { font: inherit; color: inherit; background: none; border: 0; padding: .05em .2em; margin: 0 .04em; border-radius: 4px; cursor: pointer; }
+    .err:hover { filter: brightness(.93); }
+    .err:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+    .err.replace { background: light-dark(#ffd6d6, rgba(235, 80, 80, .35)); }
+    .err.homophone { background: light-dark(#d8ebff, rgba(60, 150, 255, .34)); }
+    .err.semantic { background: light-dark(#eadbff, rgba(168, 110, 255, .34)); }
+    .err.notice { background: light-dark(#ffe8c2, rgba(245, 165, 50, .34)); }
+    .err.maybe { background: light-dark(#e9e9ec, rgba(165, 165, 175, .28)); }
+    .legend .err { margin-right: .25rem; cursor: default; }
+    #pop { position: absolute; background: Canvas; border: 1px solid #8888; border-radius: 6px; padding: .45rem;
+      box-shadow: 0 4px 16px #0003; width: max-content; max-width: 90vw; box-sizing: border-box; display: flex; gap: .4rem; align-items: center; }
+    #pop[hidden] { display: none; }
+    #popKind { font-size: .8rem; color: light-dark(#666, #aaa); }
+    #popCands { display: flex; flex-wrap: wrap; gap: .25rem; }
+    #popCands .best { font-weight: bold; }
+  </style>
+</head>
+<body>
+  <h1>公文與預算書檢誤</h1>
+  <p class="sub">專為預算書、公文書與台灣繁中文本設計的離線校對工具：公文用字規範 ＋ 書面錯字 BERT 語意檢查 ＋ 預算年度／括號提醒。所有檔案僅在瀏覽器本機處理。</p>
+
+  <div class="legend">
+    <span><span class="err replace">紅底</span>公文規範／確定錯字</span>
+    <span><span class="err semantic">紫底</span>BERT 語意錯字（的得在再／做作等）</span>
+    <span><span class="err homophone">藍底</span>同音錯字</span>
+    <span><span class="err notice">橘底</span>年度／括號提醒</span>
+    <span><span class="err maybe">灰底</span>可能錯字（不算進全部接受）</span>
+  </div>
+
+  <div class="bar opts">
+    <label><input id="budgetMode" type="checkbox" checked> 預算書／公文模式</label>
+    <label id="yearWrap">目標預算年度（民國）<input id="targetYear" type="number" min="100" max="150" value="115"></label>
+    <label><input id="officialRules" type="checkbox" checked> 公文用字統一（計畫／部分／公布／占／臺）</label>
+    <label><input id="homophones" type="checkbox" checked> 同音字檢查</label>
+  </div>
+
+  <div class="bar">
+    <button id="check" class="primary" disabled>快速檢查</button>
+    <button id="semantic" disabled title="使用本機 WASM 繁中 BERT 模型檢查 在/再、的/得、做/作、編列/減列 等上下文錯字（首次約下載 120 MB）">語意檢誤（BERT）</button>
+    <button id="edit" hidden>回到編輯</button>
+    <button id="acceptAll" disabled>全部接受</button>
+    <button id="copy">複製</button>
+    <button id="download">下載 .txt</button>
+    <label>匯入文件 <input id="file" type="file" accept=".txt,.md,.docx,.pdf,text/plain"></label>
+    <label title="選取本機 model_int8.onnx 與 vocab.txt 離線使用">匯入 BERT <input id="bertFiles" type="file" multiple accept=".onnx,.txt"></label>
+  </div>
+  <div class="bar"><span id="status" role="status"></span></div>
+
+  <textarea id="input" aria-label="要檢查的文字" placeholder="在這裡貼上預算書、主決議或公文內容，或上方匯入 .docx / .pdf / .txt 檔案…"></textarea>
+  <div id="view" hidden aria-label="檢查結果"></div>
+
+  <div id="pop" hidden role="dialog" aria-label="修正建議">
+    <span id="popKind"></span>
+    <span id="popCands" role="group" aria-label="候選字"></span>
+    <button id="popIgnore">略過</button>
+  </div>
+
+  <script type="module" src="src/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,98 @@
+import assert from 'assert';
+import fs from 'fs';
+import zlib from 'zlib';
+import {
+  buildIndex,
+  parseRules,
+  findSuggestions,
+  joinPieces,
+  collectSemanticTasks,
+  applySemanticScores,
+} from '../src/checker.js';
+import { checkBudgetNotices } from '../src/budget-rules.js';
+import { extractDocx, extractDocxXmlText } from '../src/file-import.js';
+
+const ROOT = '/Users/hsiehminchieh/Dev/doc_proofread';
+const rules = parseRules(fs.readFileSync(`${ROOT}/dict/official-rules.txt`, 'utf8'));
+const idx = buildIndex(fs.readFileSync(`${ROOT}/dict/homophones.tsv`, 'utf8'));
+
+// 1. 公文用字統一 + 確定錯字
+const s1 = '本計劃部份內容尚未公佈，且佔比偏高；另依主決意辦理，台北市政府應儘速處理。';
+const p1 = findSuggestions(s1, rules, idx, { useOfficialRules: true, checkHomophones: true, budgetMode: false });
+const sugg = ps => ps.filter(p => p.text == null).map(p => `${p.kind}:${p.from}→${p.to}`);
+assert.deepStrictEqual(sugg(p1), [
+  'replace:計劃→計畫',
+  'replace:部份→部分',
+  'replace:公佈→公布',
+  'replace:佔比→占比',
+  'replace:主決意→主決議',
+  'replace:台北→臺北',
+  'replace:儘速→盡速',
+]);
+assert.strictEqual(joinPieces(p1), s1);
+
+// 通用模式關閉公文規則時不改「計劃」「公佈」
+const pGen = findSuggestions('本計劃尚未公佈', rules, idx, { useOfficialRules: false, checkHomophones: false, budgetMode: false });
+assert.deepStrictEqual(sugg(pGen), []);
+
+// 2. 預算書年度與括號混用提醒（略過歷史比較語境）
+const n1 = checkBudgetNotices('本案為114年度預算（含人事費)，較113年決算增加。', { targetYear: '115' });
+assert.deepStrictEqual(sugg(n1), ['notice:114年度→115年度', 'notice:（含人事費)→（含人事費）']);
+
+// 3. 書面易混字 BERT 任務收集與評分
+const semText = '我們必須在三確認，這筆經費已經編例完成。';
+const { pieces: cPieces, tasks } = collectSemanticTasks(semText, rules, idx, { budgetMode: false });
+const zaiTask = tasks.find(t => t.from === '在');
+const bianTask = tasks.find(t => t.from === '編例');
+assert.ok(zaiTask && zaiTask.cands.includes('再'), '應收集單字虛詞 在→再');
+assert.ok(bianTask && bianTask.cands.includes('編列'), '應收集公文錯詞 編例→編列');
+const scored = applySemanticScores(cPieces, [
+  { id: zaiTask.id, scores: { 在: -11.0, 再: -4.0 } },
+  { id: bianTask.id, scores: { 編例: -15.0, 編列: -5.0 } },
+]);
+assert.deepStrictEqual(sugg(scored), ['semantic:在→再', 'semantic:編例→編列']);
+
+// 4. .docx XML 與最小 ZIP 解壓測試
+const xml = '<w:document><w:body><w:p><w:r><w:t>115年度總預算</w:t></w:r></w:p><w:p><w:r><w:t>歲出計畫說明</w:t></w:r></w:p></w:body></w:document>';
+assert.strictEqual(extractDocxXmlText(xml), '115年度總預算\n歲出計畫說明');
+
+// 構造最小 Deflate ZIP（含 word/document.xml）測 extractDocx
+function buildMinimalZip(name, content) {
+  const nameBuf = Buffer.from(name, 'utf8');
+  const raw = Buffer.from(content, 'utf8');
+  const comp = zlib.deflateRawSync(raw);
+  const lh = Buffer.alloc(30 + nameBuf.length);
+  lh.writeUInt32LE(0x04034b50, 0);
+  lh.writeUInt16LE(20, 4);
+  lh.writeUInt16LE(8, 8);
+  lh.writeUInt32LE(comp.length, 18);
+  lh.writeUInt32LE(raw.length, 22);
+  lh.writeUInt16LE(nameBuf.length, 26);
+  nameBuf.copy(lh, 30);
+
+  const cd = Buffer.alloc(46 + nameBuf.length);
+  cd.writeUInt32LE(0x02014b50, 0);
+  cd.writeUInt16LE(20, 4);
+  cd.writeUInt16LE(20, 6);
+  cd.writeUInt16LE(8, 10);
+  cd.writeUInt32LE(comp.length, 20);
+  cd.writeUInt32LE(raw.length, 24);
+  cd.writeUInt16LE(nameBuf.length, 28);
+  cd.writeUInt32LE(0, 42);
+  nameBuf.copy(cd, 46);
+
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(cd.length, 12);
+  eocd.writeUInt32LE(lh.length + comp.length, 16);
+
+  const full = Buffer.concat([lh, comp, cd, eocd]);
+  return full.buffer.slice(full.byteOffset, full.byteOffset + full.byteLength);
+}
+const docxBuf = buildMinimalZip('word/document.xml', xml);
+const extracted = await extractDocx(docxBuf);
+assert.strictEqual(extracted, '115年度總預算\n歲出計畫說明');
+
+console.log('doc_proofread: all unit checks passed');
