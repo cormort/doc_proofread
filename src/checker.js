@@ -149,8 +149,18 @@ function candidates(idx, s, first, limit = 6, before = '', after = '') {
 /**
  * 基礎規則＋同音字＋預算書提醒掃描（免 BERT 即時執行）。
  */
-function findSuggestions(text, rules, idx, { useOfficialRules = true, checkHomophones = true, budgetMode = true, targetYear = '' } = {}) {
-  let out = [{ text }];
+function findSuggestions(text, rules, idx, {
+  useOfficialRules = true,
+  checkHomophones = true,
+  budgetMode = true,
+  targetYear = '',
+  checkNumbering = true,
+  checkFormat = true,
+} = {}) {
+  // 先對整份全文跑條列編號與預算格式檢查，避免後續規則切段後破壞行首縮排與跨行序號追蹤
+  let out = budgetMode
+    ? checkBudgetNotices(text, { targetYear, checkParens: true, checkFormat, checkNumbering })
+    : [{ text }];
   if (useOfficialRules && rules) {
     const next = [];
     for (const p of out) {
@@ -169,9 +179,6 @@ function findSuggestions(text, rules, idx, { useOfficialRules = true, checkHomop
   }
   if (checkHomophones && idx) {
     out = out.flatMap(p => (p.text != null ? homophonePieces(idx, p.text, 'homophone') : [p]));
-  }
-  if (budgetMode) {
-    out = out.flatMap(p => (p.text != null ? checkBudgetNotices(p.text, { targetYear, checkParens: true }) : [p]));
   }
   return mergePieces(out);
 }

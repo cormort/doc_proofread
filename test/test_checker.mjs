@@ -35,9 +35,21 @@ assert.strictEqual(joinPieces(p1), s1);
 const pGen = findSuggestions('本計劃尚未公佈', rules, idx, { useOfficialRules: false, checkHomophones: false, budgetMode: false });
 assert.deepStrictEqual(sugg(pGen), []);
 
-// 2. 預算書年度與括號混用提醒（略過歷史比較語境）
-const n1 = checkBudgetNotices('本案為114年度預算（含人事費)，較113年決算增加。', { targetYear: '115' });
-assert.deepStrictEqual(sugg(n1), ['notice:114年度→115年度', 'notice:（含人事費)→（含人事費）']);
+// 2. 預算書年度、括號混用、千分位逗號、標點與條列編號提醒（略過歷史比較語境與西元年份）
+const n1 = checkBudgetNotices('本案為114年度預算（含人事費)，較113年決算增加12345元。。完成率50%。\n2026年計畫', { targetYear: '115' });
+assert.deepStrictEqual(sugg(n1), [
+  'notice:114年度→115年度',
+  'notice:（含人事費)→（含人事費）',
+  'notice:12345→12,345',
+  'notice:。。→。',
+  'notice:%→％',
+]);
+
+// 條列編號跳號與層級樣式檢查
+const numBad = checkBudgetNotices('一、總說明\n　（二）細項\n三、結語', { checkFormat: false, checkParens: false });
+assert.deepStrictEqual(sugg(numBad), ['notice:（二）→（一）', 'notice:三、→二、']);
+const numGood = checkBudgetNotices('一、總說明\n　（一）細項\n二、結語', { checkFormat: false, checkParens: false });
+assert.deepStrictEqual(sugg(numGood), []);
 
 // 3. 書面易混字 BERT 任務收集與評分
 const semText = '我們必須在三確認，這筆經費已經編例完成。';

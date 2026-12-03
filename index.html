@@ -60,9 +60,16 @@
   <div class="bar opts">
     <label><input id="budgetMode" type="checkbox" checked> 預算書／公文模式</label>
     <label id="yearWrap">目標預算年度（民國）<input id="targetYear" type="number" min="100" max="150" value="115"></label>
+    <label><input id="checkNumbering" type="checkbox" checked> 條列編號（一、／（一））</label>
+    <label><input id="checkFormat" type="checkbox" checked> 千分位／標點格式</label>
     <label><input id="officialRules" type="checkbox" checked> 公文用字統一（計畫／部分／公布／占／臺）</label>
     <label><input id="homophones" type="checkbox" checked> 同音字檢查</label>
   </div>
+
+  <details style="margin:.4rem 0 .6rem; font-size:.92rem;">
+    <summary style="cursor:pointer;">自訂詞庫規則（本機保存，每行一筆 <code>錯詞=正詞</code>）</summary>
+    <textarea id="customRules" style="min-height:4.5rem; margin-top:.4rem;" placeholder="例如：&#10;主決意=主決議&#10;舊計畫名=新計畫名"></textarea>
+  </details>
 
   <div class="bar">
     <button id="check" class="primary" disabled>快速檢查</button>

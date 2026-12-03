@@ -24,12 +24,23 @@ const loadText = url => fetch(url).then(r => {
 });
 
 const ready = Promise.all([loadText('dict/homophones.tsv'), loadText('dict/official-rules.txt')])
-  .then(([tsv, rules]) => ({ idx: buildIndex(tsv), rules: parseRules(rules) }));
+  .then(([tsv, baseRulesText]) => ({ idx: buildIndex(tsv), baseRulesText }));
+
+const CUSTOM_KEY = 'doc-proofread-custom-rules';
+try { $('customRules').value = localStorage.getItem(CUSTOM_KEY) || ''; } catch {}
+$('customRules').oninput = () => {
+  try { localStorage.setItem(CUSTOM_KEY, $('customRules').value); } catch {}
+};
+
+function currentRules(baseRulesText) {
+  const custom = $('customRules').value || '';
+  return parseRules(`${baseRulesText}\n${custom}`);
+}
 
 status.textContent = '載入公文與台灣詞庫中…';
 ready.then(d => {
   dict = d;
-  status.textContent = '詞庫已載入（支援 .txt / .docx / .pdf）';
+  status.textContent = '詞庫已載入（支援拖放或匯入 .txt / .docx / .pdf）';
   $('check').disabled = false;
   $('semantic').disabled = false;
 }, e => {
@@ -41,6 +52,8 @@ function getOptions() {
   return {
     budgetMode,
     targetYear: budgetMode ? $('targetYear').value.trim() : '',
+    checkNumbering: budgetMode && $('checkNumbering').checked,
+    checkFormat: budgetMode && $('checkFormat').checked,
     useOfficialRules: $('officialRules').checked,
     checkHomophones: $('homophones').checked,
   };
@@ -50,6 +63,8 @@ $('budgetMode').onchange = () => {
   $('yearWrap').hidden = !$('budgetMode').checked;
   if (!view.hidden) $('check').click();
 };
+$('checkNumbering').onchange = () => { if (!view.hidden) $('check').click(); };
+$('checkFormat').onchange = () => { if (!view.hidden) $('check').click(); };
 $('officialRules').onchange = () => { if (!view.hidden) $('check').click(); };
 $('homophones').onchange = () => { if (!view.hidden) $('check').click(); };
 
@@ -209,9 +224,9 @@ function cancelBertJob() {
 
 $('check').onclick = async () => {
   cancelBertJob();
-  const { idx, rules } = await ready;
+  const { idx, baseRulesText } = await ready;
   const srcText = view.hidden ? input.value : joinPieces(pieces);
-  pieces = findSuggestions(srcText, rules, idx, getOptions());
+  pieces = findSuggestions(srcText, currentRules(baseRulesText), idx, getOptions());
   input.hidden = true; view.hidden = false; $('edit').hidden = false; $('check').hidden = true;
   render();
 };
@@ -220,11 +235,11 @@ $('semantic').onclick = async () => {
   const btn = $('semantic');
   btn.disabled = true;
   try {
-    const { idx, rules } = await ready;
+    const { idx, baseRulesText } = await ready;
     const srcText = view.hidden ? input.value : joinPieces(pieces);
     if (!srcText.trim()) { status.textContent = '請先貼上或匯入要檢查的文字'; return; }
     await loadBertModel();
-    const { pieces: candPieces, tasks } = collectSemanticTasks(srcText, rules, idx, getOptions());
+    const { pieces: candPieces, tasks } = collectSemanticTasks(srcText, currentRules(baseRulesText), idx, getOptions());
     input.hidden = true; view.hidden = false; $('edit').hidden = false; $('check').hidden = true;
     if (!tasks.length) {
       pieces = candPieces;
@@ -297,9 +312,7 @@ $('download').onclick = () => {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
 
-$('file').onchange = async e => {
-  const f = e.target.files[0];
-  e.target.value = '';
+async function handleImportedFile(f) {
   if (!f) return;
   try {
     status.textContent = `正在讀取 ${f.name}…`;
@@ -310,7 +323,21 @@ $('file').onchange = async e => {
   } catch (err) {
     status.textContent = `匯入失敗：${err.message}`;
   }
+}
+
+$('file').onchange = async e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  await handleImportedFile(f);
 };
+
+input.addEventListener('dragover', e => { e.preventDefault(); });
+input.addEventListener('drop', async e => {
+  const f = e.dataTransfer?.files?.[0];
+  if (!f) return;
+  e.preventDefault();
+  await handleImportedFile(f);
+});
 
 $('bertFiles').onchange = async e => {
   const files = [...e.target.files];
