@@ -12,7 +12,7 @@ import {
 import { checkBudgetNotices } from '../src/budget-rules.js';
 import { extractDocx, extractDocxXmlText } from '../src/file-import.js';
 
-const ROOT = '/Users/hsiehminchieh/Dev/doc_proofread';
+const ROOT = new URL('..', import.meta.url).pathname;
 const rules = parseRules(fs.readFileSync(`${ROOT}/dict/official-rules.txt`, 'utf8'));
 const idx = buildIndex(fs.readFileSync(`${ROOT}/dict/homophones.tsv`, 'utf8'));
 
@@ -50,6 +50,12 @@ const numBad = checkBudgetNotices('一、總說明\n　（二）細項\n三、�
 assert.deepStrictEqual(sugg(numBad), ['notice:（二）→（一）', 'notice:三、→二、']);
 const numGood = checkBudgetNotices('一、總說明\n　（一）細項\n二、結語', { checkFormat: false, checkParens: false });
 assert.deepStrictEqual(sugg(numGood), []);
+// 無縮排（.docx 匯入）不誤報；重新從「一」開始視為新清單
+const numFlat = checkBudgetNotices('一、甲\n（一）乙\n（二）丙\n二、丁\n一、新清單', { checkFormat: false, checkParens: false });
+assert.deepStrictEqual(sugg(numFlat), []);
+// 文號、電話、型號不報千分位
+const numIds = checkBudgetNotices('字第1140012345號，電話02-2345-6789，ISO 9001', { checkNumbering: false });
+assert.deepStrictEqual(sugg(numIds), []);
 
 // 3. 書面易混字 BERT 任務收集與評分
 const semText = '我們必須在三確認，這筆經費已經編例完成。';

@@ -9,7 +9,8 @@ const ROC_YEAR_RE = /(?<![\d.])(1[0-2]\d)\s*(年度|年(?![度月])|年第)/g;
 const DUP_PUNCT_RE = /([。，？！；：、])\1+/g;
 const MULTI_SPACE_RE = / {2,}/g;
 const WANYUAN_COMMA_RE = /([萬億])，/g;
-const INT_NO_COMMA_RE = /(?<![\d.,])(\d{4,})(?![\d年])/g;
+// 排除文號（第…號）、電話（-）、型號（ISO9001）、年份
+const INT_NO_COMMA_RE = /(?<![\d.,\-A-Za-z第] ?)(\d{4,})(?![\d年號\-])/g;
 
 const ZH_NUMS = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二'];
 const FW_DIGITS = ['１', '２', '３', '４', '５', '６', '７', '８', '９', '１０', '１１', '１２'];
@@ -23,61 +24,35 @@ const LEVEL_SPECS = [
   { re: /^(甲|乙|丙|丁|戊|己|庚|辛|壬|癸|子|丑)、/, name: '甲、', list: ZH_STEMS, fmt: v => `${v}、` },
 ];
 
+// ponytail: 層級看編號樣式本身，不看縮排 —— .docx 匯入與一般貼上都沒有縮排資訊
 function checkNumberingLines(text) {
   const alerts = [];
-  const parents = ['', '', '', '', ''];
   const order = [0, 0, 0, 0, 0];
-  const lastParent = ['', '', '', '', ''];
+  let cur = -1;
   let offset = 0;
 
   for (const line of text.split('\n')) {
-    if (!line.trim()) { offset += line.length + 1; continue; }
-    const ws = (line.match(/^(\s*)/) || ['', ''])[1];
-    const rest = line.slice(ws.length);
-    const indent = Math.min((ws.match(/　/g) || []).length, 4);
+    const rest = line.trimStart();
+    const start = offset + line.length - rest.length;
+    offset += line.length + 1;
+    const lv = LEVEL_SPECS.findIndex(sp => sp.re.test(rest));
+    if (lv < 0) continue;
+    const spec = LEVEL_SPECS[lv];
+    const [prefix, val] = rest.match(spec.re);
+    const end = start + prefix.length;
 
-    let hit = null;
-    for (let lv = 0; lv < LEVEL_SPECS.length; lv++) {
-      const m = rest.match(LEVEL_SPECS[lv].re);
-      if (m) { hit = { prefix: m[0], val: m[1], spec: LEVEL_SPECS[lv] }; break; }
-    }
-
-    if (!hit) {
-      const parentPath = indent > 0 ? parents[indent - 1] : 'ROOT';
-      for (let k = indent + 1; k < parents.length; k++) { parents[k] = ''; order[k] = 0; }
-      lastParent[indent] = parentPath;
-      offset += line.length + 1;
-      continue;
-    }
-
-    const parentPath = indent > 0 ? parents[indent - 1] : 'ROOT';
-    if (lastParent[indent] !== parentPath) {
-      order[indent] = 0;
-      lastParent[indent] = parentPath;
-    }
-
-    const start = offset + ws.length;
-    const end = start + hit.prefix.length;
-    const ideal = LEVEL_SPECS[indent];
-
-    if (indent > 0 && !parents[indent - 1]) {
-      alerts.push({ start, end, from: hit.prefix, to: hit.prefix, kind: 'notice', note: `縮排層級 ${indent + 1} 缺少上層編號`, cands: [] });
-    } else if (hit.spec.name !== ideal.name) {
-      const expVal = ideal.list[order[indent]];
-      const exp = expVal ? ideal.fmt(expVal) : ideal.name;
-      alerts.push({ start, end, from: hit.prefix, to: exp, kind: 'notice', note: `層級 ${indent + 1} 建議用「${ideal.name}」`, cands: expVal ? [exp] : [] });
-    } else {
-      const expVal = ideal.list[order[indent]];
-      if (expVal && hit.val !== expVal) {
-        const exp = ideal.fmt(expVal);
-        alerts.push({ start, end, from: hit.prefix, to: exp, kind: 'notice', note: `條列序號應為「${exp}」`, cands: [exp] });
+    if (lv > cur + 1) {
+      alerts.push({ start, end, from: prefix, to: prefix, kind: 'notice', note: `跳層：上層缺少「${LEVEL_SPECS[cur + 1].name}」`, cands: [] });
+    } else if (val !== spec.list[0]) {   // 回到「一」視為新清單，不報
+      const expVal = spec.list[order[lv]];
+      if (expVal && val !== expVal) {
+        const exp = spec.fmt(expVal);
+        alerts.push({ start, end, from: prefix, to: exp, kind: 'notice', note: `條列序號應為「${exp}」`, cands: [exp] });
       }
     }
-
-    parents[indent] = `${parentPath}>${hit.val}`;
-    order[indent]++;
-    for (let k = indent + 1; k < parents.length; k++) { parents[k] = ''; order[k] = 0; }
-    offset += line.length + 1;
+    order[lv] = val === spec.list[0] ? 1 : order[lv] + 1;
+    order.fill(0, lv + 1);
+    cur = lv;
   }
   return alerts;
 }
