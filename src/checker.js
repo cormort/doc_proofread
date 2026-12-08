@@ -272,7 +272,7 @@ function applySemanticScores(candPieces, scoreList, { semanticDiff = 5.0, maybeD
 
 // ── 逐字語意偵測（BERT 逐字 [MASK]）：不限易混清單，只接受「同音（不計聲調）」的替換字 ──
 const DETECT_T = 6;   // logP(最佳同音字) - logP(原字)；40 組測試：38/40 抓到、真實預算書 0 誤報
-const SENT_MAX = 120;
+const SENT_MAX = 64;   // 120→64：單執行緒 1000 字 3.8s→3.0s，40 組測試召回不變
 
 let soundIdx = null;   // 去聲調讀音 → [字]（第一次用時建，供 1 字 candidates 與逐字偵測共用）
 function getSoundMap(idx) {

@@ -43,7 +43,8 @@ self.addEventListener('fetch', e => {
   // ponytail: 全部 network-first（GitHub Pages 有 ETag，重驗只回 304）；離線才用快取。
   // 原本 .txt/.tsv 走 cache-first 且快取名永不變，字典更新永遠到不了舊使用者。
   // 導覽請求加上 COOP/COEP，讓靜態託管也能啟用 crossOriginIsolated 多執行緒 WASM。
-  const isNav = e.request.mode === 'navigate';
+  // worker 腳本也要帶 COEP，否則隔離頁面建立 worker 會被 ERR_BLOCKED_BY_RESPONSE 擋下
+  const isNav = e.request.mode === 'navigate' || e.request.destination === 'worker';
   e.respondWith(
     fetch(e.request).then(r => {
       if (r.ok) { const cl = r.clone(); caches.open(CACHE).then(c => c.put(e.request, cl)); }

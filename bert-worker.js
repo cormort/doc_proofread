@@ -297,7 +297,7 @@ async function scoreTasks(jobId, tasks, detect) {
   const detectTotal = detect ? detect.sentences.reduce((n, s) => {
     const sk = s.skip?.length ? new Set(s.skip) : null;
     let cnt = 0;
-    for (let i = 0; i < s.text.length; i++) if (s.text[i] in detect.sounds && !(sk && sk.has(i))) cnt++;
+    for (let i = 0; i < s.text.length; i++) if (detect.sounds[s.text[i]]?.some(c => state.vocab.map.has(c)) && !(sk && sk.has(i))) cnt++;   // 與 detectChars 的 soundToks 同條件，進度才會走到底
     return n + cnt;
   }, 0) : 0;
   const total = prepared.length + detectTotal;
