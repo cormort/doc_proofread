@@ -38,6 +38,26 @@ assert.strictEqual(joinPieces(p1), s1);
 const pEdu = findSuggestions('他走頭無路，只好按步就班，由其負責。', rules, idx, { checkHomophones: false, budgetMode: false });
 assert.deepStrictEqual(sugg(pEdu), ['replace:走頭無路→走投無路', 'replace:按步就班→按部就班']);
 
+// 法律統一用字／文書處理手冊規範（tw-formal-writing）
+const pOfficial = findSuggestions('請攜帶身份證及乙份文件粘貼收據，新台幣500元，鑒核示遵。', rules, idx, { checkHomophones: false, budgetMode: false });
+assert.deepStrictEqual(sugg(pOfficial), [
+  'replace:身份證→身分證',
+  'replace:乙份→1份',
+  'replace:粘貼→黏貼',
+  'replace:新台幣→新臺幣',
+  'replace:鑒核示遵→請鑒核',
+]);
+
+// 公文過時用語與格式提醒
+const pStyle = checkBudgetNotices('惠請貴局於下午13時前函復，為荷。請 鑒核，至紉公誼。', { checkNumbering: false, checkFormat: false, checkParens: false });
+assert.deepStrictEqual(sugg(pStyle), [
+  'notice:惠請→請惠予',
+  'notice:下午13時→下午13時',
+  'notice:，為荷→',
+  'notice:請 鑒核→請鑒核',
+  'notice:至紉公誼→',
+]);
+
 // 通用模式關閉公文規則時不改「計劃」「公佈」
 const pGen = findSuggestions('本計劃尚未公佈', rules, idx, { useOfficialRules: false, checkHomophones: false, budgetMode: false });
 assert.deepStrictEqual(sugg(pGen), []);

@@ -11,6 +11,12 @@ const MULTI_SPACE_RE = / {2,}/g;
 const WANYUAN_COMMA_RE = /([萬億])，/g;
 // 排除文號（第…號）、電話（-）、型號（ISO9001）、年份
 const INT_NO_COMMA_RE = /(?<![\d.,\-A-Za-z第] ?)(\d{4,})(?![\d年號\-])/g;
+// 公文過時用語與格式提醒（參考《文書處理手冊》及 tw-formal-writing）
+const OBSOLETE_END_RE = /[，,]?(?:為要|為荷|為禱)(?=[。；！？\s]|$)/g;
+const OBSOLETE_PHRASE_RE = /實紉公誼|至紉公誼|無任感荷|毋任感荷|實感德便/g;
+const HUI_QING_RE = /惠請/g;
+const NUOTAI_RE = /(?:請|鈞|大)[ \u3000]+(?:鑒核|核示|查照|長|鑒)/g;
+const TIME_24H_MERIDIEM_RE = /(?:上午|下午)\s*(?:1[3-9]|2[0-3])\s*[時點]/g;
 
 const ZH_NUMS = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二'];
 const FW_DIGITS = ['１', '２', '３', '４', '５', '６', '７', '８', '９', '１０', '１１', '１２'];
@@ -57,7 +63,7 @@ function checkNumberingLines(text) {
   return alerts;
 }
 
-export function checkBudgetNotices(text, { targetYear = '', checkParens = true, checkFormat = true, checkNumbering = true } = {}) {
+export function checkBudgetNotices(text, { targetYear = '', checkParens = true, checkFormat = true, checkNumbering = true, checkOfficialStyle = true } = {}) {
   const alerts = [];
   const tgt = String(targetYear || '').trim();
 
@@ -138,6 +144,25 @@ export function checkBudgetNotices(text, { targetYear = '', checkParens = true, 
 
   if (checkNumbering) {
     alerts.push(...checkNumberingLines(text));
+  }
+
+  if (checkOfficialStyle) {
+    for (const m of text.matchAll(OBSOLETE_END_RE)) {
+      alerts.push({ start: m.index, end: m.index + m[0].length, from: m[0], to: '', kind: 'notice', note: '公文已取消「為要／為荷／為禱」等舊式結尾語', cands: [''] });
+    }
+    for (const m of text.matchAll(OBSOLETE_PHRASE_RE)) {
+      alerts.push({ start: m.index, end: m.index + m[0].length, from: m[0], to: '', kind: 'notice', note: '公文（函、書函）應避免使用舊式情面感謝詞', cands: [''] });
+    }
+    for (const m of text.matchAll(HUI_QING_RE)) {
+      alerts.push({ start: m.index, end: m.index + m[0].length, from: m[0], to: '請惠予', kind: 'notice', note: '「惠」字應放「請」字之後（如：請惠予協助）', cands: ['請惠予'] });
+    }
+    for (const m of text.matchAll(NUOTAI_RE)) {
+      const compact = m[0].replace(/[ \u3000]+/g, '');
+      alerts.push({ start: m.index, end: m.index + m[0].length, from: m[0], to: compact, kind: 'notice', note: '行政院已廢止公文挪抬，無須空格', cands: [compact] });
+    }
+    for (const m of text.matchAll(TIME_24H_MERIDIEM_RE)) {
+      alerts.push({ start: m.index, end: m.index + m[0].length, from: m[0], to: m[0], kind: 'notice', note: '冠用「上午／下午」時應採 12 小時制', cands: [] });
+    }
   }
 
   if (!alerts.length) return [{ text }];
