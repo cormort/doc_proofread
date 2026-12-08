@@ -28,7 +28,7 @@ const LOCAL_BASE = 'https://local.invalid/bert-proofread/';
 const DEFAULT_BASE = 'https://huggingface.co/cormort/ckiplab-bert-base-chinese-onnx/resolve/main/';
 const MODEL_FILE = 'model_int8.onnx';
 const VOCAB_FILE = 'vocab.txt';
-const BATCH = 4;
+const BATCH = 16;
 
 const state = {
   session: null,
@@ -110,10 +110,17 @@ async function initSession(modelBytes, vocabText, source) {
     try { await state.session.release?.(); } catch {}
     state.session = null;
   }
-  state.session = await o.InferenceSession.create(modelBytes, {
-    executionProviders: ['wasm'],
-    graphOptimizationLevel: 'all',
-  });
+  try {
+    state.session = await o.InferenceSession.create(modelBytes, {
+      executionProviders: ['webgpu', 'wasm'],
+      graphOptimizationLevel: 'all',
+    });
+  } catch {
+    state.session = await o.InferenceSession.create(modelBytes, {
+      executionProviders: ['wasm'],
+      graphOptimizationLevel: 'all',
+    });
+  }
   state.vocab = buildVocab(vocabText);
   state.source = source;
   state.threads = threads;
@@ -174,7 +181,7 @@ async function detectChars(jobId, { sentences, sounds, threshold }, done, total)
     }
     if (mapped.length) soundToks[ch] = mapped;
   }
-  const out = [];
+  const work = [];
   const DBATCH = 16;
   const MASK_GAP = 12;
   const MAX_MASKS_PER_ROW = 8;
@@ -186,8 +193,7 @@ async function detectChars(jobId, { sentences, sounds, threshold }, done, total)
     const pos = chars.map((c, i) => i).filter(i => soundToks[chars[i]] && !(skipSet && skipSet.has(i)));
     if (!pos.length) continue;
 
-    // 同一句內相距 >= MASK_GAP 的位置合併到同一列多點 [MASK]，大幅減少前向傳播次數
-    const rows = [];
+    // 同一句內相距 >= MASK_GAP 的位置合併到同一列多點 [MASK]
     const remaining = [...pos];
     while (remaining.length) {
       const row = [];
@@ -200,49 +206,63 @@ async function detectChars(jobId, { sentences, sounds, threshold }, done, total)
           i++;
         }
       }
-      rows.push(row);
+      work.push({ start: s.start, chars, base, row });
     }
+  }
 
-    const L = base.length;
-    const fullMask = new BigInt64Array(DBATCH * L).fill(1n);
-    const fullTti = new BigInt64Array(DBATCH * L);
-    for (let b = 0; b < rows.length; b += DBATCH) {
-      if (cancelledJob === jobId) { send({ type: 'cancelled', jobId }); return null; }
-      const sub = rows.slice(b, b + DBATCH);
-      const B = sub.length;
-      const ids = new BigInt64Array(B * L);
-      const mask = B === DBATCH ? fullMask : fullMask.subarray(0, B * L);
-      const tti = B === DBATCH ? fullTti : fullTti.subarray(0, B * L);
-      for (let i = 0; i < B; i++) {
-        const rowBase = i * L;
-        for (let j = 0; j < L; j++) ids[rowBase + j] = BigInt(base[j]);
-        for (const p of sub[i]) ids[rowBase + p + 1] = BigInt(vocab.mask);
-      }
-      const res = await state.session.run({
-        input_ids: new ort.Tensor('int64', ids, [B, L]),
-        attention_mask: new ort.Tensor('int64', mask, [B, L]),
-        token_type_ids: new ort.Tensor('int64', tti, [B, L]),
-      });
-      const V = res.logits.dims[2];
-      const logitsData = res.logits.data;
-      let batchCount = 0;
-      for (let i = 0; i < B; i++) {
-        for (const p of sub[i]) {
-          batchCount++;
-          const rowOffset = (i * L + p + 1) * V;
-          const lse = logSumExp(logitsData, rowOffset, V);
-          const orig = logitsData[rowOffset + base[p + 1]] - lse;
-          const ranked = soundToks[chars[p]]
-            .map(([c, t]) => [c, logitsData[rowOffset + t] - lse]).sort((x, y) => y[1] - x[1]);
-          if (ranked.length && ranked[0][1] - orig >= threshold) {
-            out.push({ pos: s.start + p, to: ranked[0][0], cands: ranked.slice(0, 6).map(x => x[0]) });
-          }
+  // 跨句合併為 DBATCH 批次，避免短句各自呼叫 session.run 造成大量開銷
+  const out = [];
+  const padId = BigInt(vocab.pad);
+  for (let b = 0; b < work.length; b += DBATCH) {
+    if (cancelledJob === jobId) { send({ type: 'cancelled', jobId }); return null; }
+    const sub = work.slice(b, b + DBATCH);
+    const B = sub.length;
+    let maxLen = 0;
+    for (const w of sub) if (w.base.length > maxLen) maxLen = w.base.length;
+
+    const ids = new BigInt64Array(B * maxLen);
+    const mask = new BigInt64Array(B * maxLen);
+    const tti = new BigInt64Array(B * maxLen);
+    for (let i = 0; i < B; i++) {
+      const { base, row } = sub[i];
+      const rowBase = i * maxLen;
+      for (let j = 0; j < maxLen; j++) {
+        if (j < base.length) {
+          ids[rowBase + j] = BigInt(base[j]);
+          mask[rowBase + j] = 1n;
+        } else {
+          ids[rowBase + j] = padId;
+          mask[rowBase + j] = 0n;
         }
       }
-      res.logits.dispose?.();
-      done += batchCount;
-      send({ type: 'progress', phase: 'score', jobId, done, total });
+      for (const p of row) ids[rowBase + p + 1] = BigInt(vocab.mask);
     }
+
+    const res = await state.session.run({
+      input_ids: new ort.Tensor('int64', ids, [B, maxLen]),
+      attention_mask: new ort.Tensor('int64', mask, [B, maxLen]),
+      token_type_ids: new ort.Tensor('int64', tti, [B, maxLen]),
+    });
+    const V = res.logits.dims[2];
+    const logitsData = res.logits.data;
+    let batchCount = 0;
+    for (let i = 0; i < B; i++) {
+      const { start, chars, base, row } = sub[i];
+      for (const p of row) {
+        batchCount++;
+        const rowOffset = (i * maxLen + p + 1) * V;
+        const lse = logSumExp(logitsData, rowOffset, V);
+        const orig = logitsData[rowOffset + base[p + 1]] - lse;
+        const ranked = soundToks[chars[p]]
+          .map(([c, t]) => [c, logitsData[rowOffset + t] - lse]).sort((x, y) => y[1] - x[1]);
+        if (ranked.length && ranked[0][1] - orig >= threshold) {
+          out.push({ pos: start + p, to: ranked[0][0], cands: ranked.slice(0, 6).map(x => x[0]) });
+        }
+      }
+    }
+    res.logits.dispose?.();
+    done += batchCount;
+    send({ type: 'progress', phase: 'score', jobId, done, total });
   }
   return out;
 }
@@ -264,7 +284,7 @@ async function scoreTasks(jobId, tasks, detect) {
   const prepared = [];
   for (const t of tasks) {
     const ln = [...t.from].length;
-    const { inputIds, maskPos } = buildMaskInput(vocab, t.left, ln, t.right, 64);
+    const { inputIds, maskPos } = buildMaskInput(vocab, t.left, ln, t.right, 40);
     const candToks = [];
     for (const c of t.cands) {
       const toks = encode(vocab, c);

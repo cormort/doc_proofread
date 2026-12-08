@@ -110,8 +110,8 @@ assert.deepStrictEqual(det.sentences.map(s => [s.start, s.text]), [[0, '計劃�
 assert.ok(det.sounds['縱'].includes('蹤') && det.sounds['和'].includes('合'));
 const base = findSuggestions(dText, rules, idx, { budgetMode: false, checkHomophones: false });
 const detSkip = collectDetectSentences(dText, idx, base);
-assert.deepStrictEqual(detSkip.sentences[0].skip, [0, 1], '已標記為 replace 的「計劃」應在逐字偵測時跳過');
-assert.strictEqual(detSkip.sentences[1].skip, undefined);
+assert.deepStrictEqual(detSkip.sentences[0].skip, [0, 1, 4, 5], '已標記為 replace 的「計劃」與高頻詞「進度」應在逐字偵測時跳過');
+assert.deepStrictEqual(detSkip.sentences[1].skip, [2, 3], '高頻詞「辦理」應在逐字偵測時跳過，僅保留未成詞「配和」');
 const dOut = applyDetections(base, [{ pos: 1, to: '畫', cands: ['畫'] }, { pos: 3, to: '蹤', cands: ['蹤'] }, { pos: 9, to: '合', cands: ['合'] }]);
 assert.deepStrictEqual(sugg(dOut), ['replace:計劃→計畫', 'semantic:縱→蹤', 'semantic:和→合']);
 assert.strictEqual(joinPieces(dOut), dText);

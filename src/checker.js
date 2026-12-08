@@ -318,8 +318,16 @@ function collectDetectSentences(text, idx, pieces = null) {
       const start = m.index + k;
       const entry = { start, text: t };
       if (skipMap) {
+        // 標記高頻字典詞（2–4 字且詞頻 >= 50）涵蓋的位置，僅對可疑／未成詞字元跑 BERT 遮罩
+        const known = new Uint8Array(t.length);
+        for (let i = 0; i < t.length; i++) {
+          for (let l = 2; l <= 4 && i + l <= t.length; l++) {
+            const sub = t.slice(i, i + l);
+            if (idx.words.has(sub) && (idx.freq.get(sub) || 0) >= 50) known.fill(1, i, i + l);
+          }
+        }
         const skip = [];
-        for (let i = 0; i < t.length; i++) if (skipMap[start + i]) skip.push(i);
+        for (let i = 0; i < t.length; i++) if (skipMap[start + i] || known[i]) skip.push(i);
         if (skip.length) entry.skip = skip;
       }
       sentences.push(entry);
