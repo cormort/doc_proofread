@@ -8,6 +8,8 @@ import {
   joinPieces,
   collectSemanticTasks,
   applySemanticScores,
+  collectDetectSentences,
+  applyDetections,
 } from '../src/checker.js';
 import { checkBudgetNotices } from '../src/budget-rules.js';
 import { extractDocx, extractDocxXmlText } from '../src/file-import.js';
@@ -69,6 +71,16 @@ const scored = applySemanticScores(cPieces, [
   { id: bianTask.id, scores: { 編例: -15.0, 編列: -5.0 } },
 ]);
 assert.deepStrictEqual(sugg(scored), ['semantic:在→再', 'semantic:編例→編列']);
+
+// 3b. 逐字偵測：切句位置、同音字表、結果疊回且不覆蓋既有標記
+const dText = '計劃追縱進度。\n配和辦理';
+const det = collectDetectSentences(dText, idx);
+assert.deepStrictEqual(det.sentences.map(s => [s.start, s.text]), [[0, '計劃追縱進度。'], [8, '配和辦理']]);
+assert.ok(det.sounds['縱'].includes('蹤') && det.sounds['和'].includes('合'));
+const base = findSuggestions(dText, rules, idx, { budgetMode: false, checkHomophones: false });
+const dOut = applyDetections(base, [{ pos: 1, to: '畫', cands: ['畫'] }, { pos: 3, to: '蹤', cands: ['蹤'] }, { pos: 9, to: '合', cands: ['合'] }]);
+assert.deepStrictEqual(sugg(dOut), ['replace:計劃→計畫', 'semantic:縱→蹤', 'semantic:和→合']);
+assert.strictEqual(joinPieces(dOut), dText);
 
 // 4. .docx XML 與最小 ZIP 解壓測試
 const xml = '<w:document><w:body><w:p><w:r><w:t>115年度總預算</w:t></w:r></w:p><w:p><w:r><w:t>歲出計畫說明</w:t></w:r></w:p></w:body></w:document>';

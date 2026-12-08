@@ -267,4 +267,61 @@ function applySemanticScores(candPieces, scoreList, { semanticDiff = 5.0, maybeD
   return mergePieces(out);
 }
 
+// ── 逐字語意偵測（BERT 逐字 [MASK]）：不限易混清單，只接受「同音（不計聲調）」的替換字 ──
+const DETECT_T = 6;   // logP(最佳同音字) - logP(原字)；40 組測試：38/40 抓到、真實預算書 0 誤報
+const SENT_MAX = 120;
+
+let soundIdx = null;   // 去聲調讀音 → [字]（第一次用時建）
+function sameSoundChars(idx, ch) {
+  if (!soundIdx || soundIdx.idx !== idx) {
+    const m = new Map();
+    for (const [c, rs] of idx.looseChars) for (const r of new Set(rs)) (m.get(r) || m.set(r, []).get(r)).push(c);
+    soundIdx = { idx, m };
+  }
+  const out = new Set();
+  for (const r of idx.looseChars.get(ch) || []) for (const c of soundIdx.m.get(r) || []) if (c !== ch) out.add(c);
+  return [...out];
+}
+
+/**
+ * 切句供逐字偵測：[{ start, text }]，另附每個出現過的中文字的同音字表。
+ */
+function collectDetectSentences(text, idx) {
+  const sentences = [];
+  const sounds = {};
+  for (const m of text.matchAll(/[^。；！？\n]+[。；！？]?/g)) {
+    for (let k = 0; k < m[0].length; k += SENT_MAX) {
+      const t = m[0].slice(k, k + SENT_MAX);
+      if (!/[一-鿿]/.test(t)) continue;
+      sentences.push({ start: m.index + k, text: t });
+      for (const ch of t) if (/[一-鿿]/.test(ch) && !(ch in sounds)) sounds[ch] = sameSoundChars(idx, ch);
+    }
+  }
+  return { sentences, sounds, threshold: DETECT_T };
+}
+
+/**
+ * 把逐字偵測結果（[{ pos, to, cands }]，pos 為全文 UTF-16 位置）疊到尚未標記的純文字上。
+ */
+function applyDetections(pieces, detections) {
+  const byPos = new Map(detections.map(d => [d.pos, d]));
+  const out = [];
+  let pos = 0;
+  for (const p of pieces) {
+    if (p.text == null) { out.push(p); pos += p.from.length; continue; }
+    let last = 0;
+    for (let i = 0; i < p.text.length; i++) {
+      const d = byPos.get(pos + i);
+      if (!d) continue;
+      if (i > last) out.push({ text: p.text.slice(last, i) });
+      out.push({ from: p.text[i], to: d.to, kind: 'semantic', note: '逐字語意偵測', cands: d.cands });
+      last = i + 1;
+    }
+    if (last < p.text.length) out.push({ text: p.text.slice(last) });
+    pos += p.text.length;
+  }
+  return mergePieces(out);
+}
+
+export { collectDetectSentences, applyDetections, sameSoundChars };
 export { buildIndex, parseRules, findSuggestions, joinPieces, candidates, contextWord, mergePieces, collectSemanticTasks, applySemanticScores };

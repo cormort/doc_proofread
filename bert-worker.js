@@ -160,6 +160,47 @@ async function importLocal(modelBuf, vocabText) {
   await initSession(bytes, vocabText, 'local');
 }
 
+// 逐字偵測：每句每個中文字輪流 [MASK]，同音字中最佳者比原字高 threshold 以上就回報。
+// 每字 1 token（BERT 中文詞表是字級）；句內位置以 UTF-16 為準（中文常用字皆 BMP）。
+async function detectChars(jobId, { sentences, sounds, threshold }, done, total) {
+  const vocab = state.vocab;
+  const tokOf = c => vocab.map.get(c.toLowerCase()) ?? vocab.unk;
+  const out = [];
+  const DBATCH = 16;
+  for (const s of sentences) {
+    const chars = [...s.text];
+    if (chars.length !== s.text.length) continue;   // ponytail: 含 BMP 外字的句子略過，位置對不上
+    const base = [vocab.cls, ...chars.map(tokOf), vocab.sep];
+    const pos = chars.map((c, i) => i).filter(i => sounds[chars[i]]?.length);
+    for (let b = 0; b < pos.length; b += DBATCH) {
+      if (cancelledJob === jobId) { send({ type: 'cancelled', jobId }); return null; }
+      const sub = pos.slice(b, b + DBATCH);
+      const L = base.length, B = sub.length;
+      const ids = new BigInt64Array(B * L), mask = new BigInt64Array(B * L).fill(1n), tti = new BigInt64Array(B * L);
+      sub.forEach((p, i) => base.forEach((v, j) => { ids[i * L + j] = BigInt(j === p + 1 ? vocab.mask : v); }));
+      const res = await state.session.run({
+        input_ids: new ort.Tensor('int64', ids, [B, L]),
+        attention_mask: new ort.Tensor('int64', mask, [B, L]),
+        token_type_ids: new ort.Tensor('int64', tti, [B, L]),
+      });
+      const V = res.logits.dims[2];
+      sub.forEach((p, i) => {
+        const row = logSoftmaxRow(res.logits.data, (i * L + p + 1) * V, V);
+        const orig = row[base[p + 1]];
+        const ranked = sounds[chars[p]]
+          .map(c => [c, vocab.map.get(c)]).filter(([, t]) => t !== undefined)
+          .map(([c, t]) => [c, row[t]]).sort((x, y) => y[1] - x[1]);
+        if (ranked.length && ranked[0][1] - orig >= threshold) {
+          out.push({ pos: s.start + p, to: ranked[0][0], cands: ranked.slice(0, 6).map(x => x[0]) });
+        }
+      });
+      done += B;
+      send({ type: 'progress', phase: 'score', jobId, done, total });
+    }
+  }
+  return out;
+}
+
 function logSoftmaxRow(data, offset, size) {
   let max = -Infinity;
   for (let i = 0; i < size; i++) {
@@ -174,7 +215,7 @@ function logSoftmaxRow(data, offset, size) {
   return out;
 }
 
-async function scoreTasks(jobId, tasks) {
+async function scoreTasks(jobId, tasks, detect) {
   if (!state.session || !state.vocab) throw new Error('語意模型尚未載入');
   const vocab = state.vocab;
   const prepared = [];
@@ -190,8 +231,9 @@ async function scoreTasks(jobId, tasks) {
   }
 
   const results = [];
-  const total = prepared.length;
-  for (let b = 0; b < total; b += BATCH) {
+  const detectTotal = detect ? detect.sentences.reduce((n, s) => n + [...s.text].filter(c => c in detect.sounds).length, 0) : 0;
+  const total = prepared.length + detectTotal;
+  for (let b = 0; b < prepared.length; b += BATCH) {
     if (cancelledJob === jobId) {
       send({ type: 'cancelled', jobId });
       return;
@@ -246,7 +288,9 @@ async function scoreTasks(jobId, tasks) {
     }
     send({ type: 'progress', phase: 'score', jobId, done: Math.min(b + bSize, total), total });
   }
-  send({ type: 'result', jobId, scores: results });
+  const detections = detect ? await detectChars(jobId, detect, prepared.length, total) : [];
+  if (detections === null) return;
+  send({ type: 'result', jobId, scores: results, detections });
 }
 
 self.onmessage = event => {
@@ -269,7 +313,7 @@ self.onmessage = event => {
   }
   if (msg.type === 'score') {
     const jobId = msg.jobId;
-    chain = chain.then(() => scoreTasks(jobId, msg.tasks || [])).catch(err => {
+    chain = chain.then(() => scoreTasks(jobId, msg.tasks || [], msg.detect)).catch(err => {
       send({ type: 'error', phase: 'score', jobId, message: String((err && err.message) || err) });
     });
   }

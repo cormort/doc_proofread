@@ -51,7 +51,7 @@
 
   <div class="legend">
     <span><span class="err replace">紅底</span>公文規範／確定錯字</span>
-    <span><span class="err semantic">紫底</span>BERT 語意錯字（的得在再／做作等）</span>
+    <span><span class="err semantic">紫底</span>BERT 語意錯字（的得在再／做作、逐字同音錯字）</span>
     <span><span class="err homophone">藍底</span>同音錯字</span>
     <span><span class="err notice">橘底</span>年度／括號提醒</span>
     <span><span class="err maybe">灰底</span>可能錯字（不算進全部接受）</span>
@@ -73,7 +73,7 @@
 
   <div class="bar">
     <button id="check" class="primary" disabled>快速檢查</button>
-    <button id="semantic" disabled title="使用本機 WASM 繁中 BERT 模型檢查 在/再、的/得、做/作、編列/減列 等上下文錯字（首次約下載 120 MB）">語意檢誤（BERT）</button>
+    <button id="semantic" disabled title="使用本機 WASM 繁中 BERT 模型檢查 在/再、的/得、做/作、編列/減列 等上下文錯字，並逐字偵測同音錯字（首次約下載 120 MB；長文較久）">語意檢誤（BERT）</button>
     <button id="edit" hidden>回到編輯</button>
     <button id="acceptAll" disabled>全部接受</button>
     <button id="copy">複製</button>

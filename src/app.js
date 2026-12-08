@@ -8,6 +8,8 @@ import {
   mergePieces,
   collectSemanticTasks,
   applySemanticScores,
+  collectDetectSentences,
+  applyDetections,
 } from './checker.js';
 import { readDocumentFile } from './file-import.js';
 
@@ -178,7 +180,7 @@ function ensureBertWorker() {
     } else if (msg.type === 'result' && pendingScore && msg.jobId === pendingScore.jobId) {
       const { resolve: res } = pendingScore;
       pendingScore = null;
-      res(msg.scores);
+      res({ scores: msg.scores, detections: msg.detections || [] });
     } else if (msg.type === 'cancelled' && pendingScore && msg.jobId === pendingScore.jobId) {
       const { resolve: res } = pendingScore;
       pendingScore = null;
@@ -241,22 +243,18 @@ $('semantic').onclick = async () => {
     await loadBertModel();
     const { pieces: candPieces, tasks } = collectSemanticTasks(srcText, currentRules(baseRulesText), idx, getOptions());
     input.hidden = true; view.hidden = false; $('edit').hidden = false; $('check').hidden = true;
-    if (!tasks.length) {
-      pieces = candPieces;
-      render();
-      return;
-    }
+    const detect = collectDetectSentences(srcText, idx);
     cancelBertJob();
     const jobId = ++bertJobSeq;
     activeBertJob = jobId;
-    status.textContent = `語意分析中 0 / ${tasks.length}…`;
+    status.textContent = '語意分析中…';
     const scores = await new Promise((res, rej) => {
       pendingScore = { jobId, resolve: res, reject: rej };
-      ensureBertWorker().postMessage({ type: 'score', jobId, tasks });
+      ensureBertWorker().postMessage({ type: 'score', jobId, tasks, detect });
     });
     if (!scores || activeBertJob !== jobId) return;
     activeBertJob = 0;
-    pieces = applySemanticScores(candPieces, scores);
+    pieces = applyDetections(applySemanticScores(candPieces, scores.scores), scores.detections);
     render();
   } catch (err) {
     status.textContent = `語意檢誤失敗：${err.message}`;
