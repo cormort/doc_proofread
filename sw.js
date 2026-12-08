@@ -13,6 +13,7 @@ const ASSETS = [
   './src/replace.js',
   './src/bert-tokenizer.js',
   './dict/official-rules.txt',
+  './dict/edu-rules.txt',
   './dict/homophones.tsv',
 ];
 

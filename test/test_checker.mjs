@@ -15,7 +15,7 @@ import { checkBudgetNotices } from '../src/budget-rules.js';
 import { extractDocx, extractDocxXmlText } from '../src/file-import.js';
 
 const ROOT = new URL('..', import.meta.url).pathname;
-const rules = parseRules(fs.readFileSync(`${ROOT}/dict/official-rules.txt`, 'utf8'));
+const rules = parseRules(['official-rules.txt', 'edu-rules.txt'].map(f => fs.readFileSync(`${ROOT}/dict/${f}`, 'utf8')).join('\n'));
 const idx = buildIndex(fs.readFileSync(`${ROOT}/dict/homophones.tsv`, 'utf8'));
 
 // 1. 公文用字統一 + 確定錯字
@@ -32,6 +32,10 @@ assert.deepStrictEqual(sugg(p1), [
   'replace:儘速→盡速',
 ]);
 assert.strictEqual(joinPieces(p1), s1);
+
+// 教育局常用國字正誤用詞
+const pEdu = findSuggestions('他走頭無路，只好按步就班，由其負責。', rules, idx, { checkHomophones: false, budgetMode: false });
+assert.deepStrictEqual(sugg(pEdu), ['replace:走頭無路→走投無路', 'replace:按步就班→按部就班']);
 
 // 通用模式關閉公文規則時不改「計劃」「公佈」
 const pGen = findSuggestions('本計劃尚未公佈', rules, idx, { useOfficialRules: false, checkHomophones: false, budgetMode: false });

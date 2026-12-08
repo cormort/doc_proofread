@@ -25,8 +25,8 @@ const loadText = url => fetch(url).then(r => {
   return r.text();
 });
 
-const ready = Promise.all([loadText('dict/homophones.tsv'), loadText('dict/official-rules.txt')])
-  .then(([tsv, baseRulesText]) => ({ idx: buildIndex(tsv), baseRulesText }));
+const ready = Promise.all(['dict/homophones.tsv', 'dict/official-rules.txt', 'dict/edu-rules.txt'].map(loadText))
+  .then(([tsv, official, edu]) => ({ idx: buildIndex(tsv), baseRulesText: `${official}\n${edu}` }));
 
 const CUSTOM_KEY = 'doc-proofread-custom-rules';
 try { $('customRules').value = localStorage.getItem(CUSTOM_KEY) || ''; } catch {}
