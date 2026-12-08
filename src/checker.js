@@ -59,7 +59,7 @@ const WRITTEN_CONFUSION = new Map([
 
 // 先排長詞（2 字優先於 1 字），避免 2 字詞被 1 字規則先切斷
 const CONFUSION_KEYS = [...WRITTEN_CONFUSION.keys()].sort((a, b) => b.length - a.length);
-const CONFUSION_RE = new RegExp(CONFUSION_KEYS.join('|'), 'g');
+const CONFUSION_RE = new RegExp(CONFUSION_KEYS.map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
 
 function mergePieces(ps) {
   const out = [];
@@ -124,10 +124,13 @@ function candidates(idx, s, first, limit = 6, before = '', after = '') {
   const loose = keys.map(k => k.replace(TONES, ''));
   const found = new Map();
   if (chars.length === 1) {
-    const looseSet = new Set(loose);
     const keySet = new Set(keys);
-    for (const [c, rs] of idx.chars) for (const r of rs) {
-      if (looseSet.has(r.replace(TONES, ''))) found.set(c, found.get(c) || keySet.has(r));
+    const sMap = getSoundMap(idx);
+    for (const lk of new Set(loose)) {
+      for (const c of sMap.get(lk) || []) {
+        const rs = idx.chars.get(c);
+        found.set(c, found.get(c) || Boolean(rs && rs.some(r => keySet.has(r))));
+      }
     }
   } else {
     for (const k of loose) for (const w of idx.loose.get(k) || []) found.set(w, false);
@@ -271,29 +274,55 @@ function applySemanticScores(candPieces, scoreList, { semanticDiff = 5.0, maybeD
 const DETECT_T = 6;   // logP(最佳同音字) - logP(原字)；40 組測試：38/40 抓到、真實預算書 0 誤報
 const SENT_MAX = 120;
 
-let soundIdx = null;   // 去聲調讀音 → [字]（第一次用時建）
-function sameSoundChars(idx, ch) {
+let soundIdx = null;   // 去聲調讀音 → [字]（第一次用時建，供 1 字 candidates 與逐字偵測共用）
+function getSoundMap(idx) {
   if (!soundIdx || soundIdx.idx !== idx) {
     const m = new Map();
     for (const [c, rs] of idx.looseChars) for (const r of new Set(rs)) (m.get(r) || m.set(r, []).get(r)).push(c);
     soundIdx = { idx, m };
   }
+  return soundIdx.m;
+}
+
+function sameSoundChars(idx, ch) {
+  const m = getSoundMap(idx);
   const out = new Set();
-  for (const r of idx.looseChars.get(ch) || []) for (const c of soundIdx.m.get(r) || []) if (c !== ch) out.add(c);
+  for (const r of idx.looseChars.get(ch) || []) for (const c of m.get(r) || []) if (c !== ch) out.add(c);
   return [...out];
 }
 
 /**
- * 切句供逐字偵測：[{ start, text }]，另附每個出現過的中文字的同音字表。
+ * 切句供逐字偵測：[{ start, text, skip? }]，另附每個出現過的中文字的同音字表。
+ * 若傳入 pieces，會標記已由 replace / notice 覆蓋的字元位置供 worker 跳過遮罩。
  */
-function collectDetectSentences(text, idx) {
+function collectDetectSentences(text, idx, pieces = null) {
+  let skipMap = null;
+  if (pieces) {
+    skipMap = new Uint8Array(text.length);
+    let pos = 0;
+    for (const p of pieces) {
+      const len = (p.text ?? p.from).length;
+      if (p.kind === 'replace' || p.kind === 'notice') skipMap.fill(1, pos, pos + len);
+      pos += len;
+    }
+  }
   const sentences = [];
-  const sounds = {};
+  const sounds = Object.create(null);
   for (const m of text.matchAll(/[^。；！？\n]+[。；！？]?/g)) {
-    for (let k = 0; k < m[0].length; k += SENT_MAX) {
-      const t = m[0].slice(k, k + SENT_MAX);
+    const seg = m[0];
+    const nChunks = Math.max(1, Math.ceil(seg.length / SENT_MAX));
+    const step = Math.ceil(seg.length / nChunks);
+    for (let k = 0; k < seg.length; k += step) {
+      const t = seg.slice(k, k + step);
       if (!/[一-鿿]/.test(t)) continue;
-      sentences.push({ start: m.index + k, text: t });
+      const start = m.index + k;
+      const entry = { start, text: t };
+      if (skipMap) {
+        const skip = [];
+        for (let i = 0; i < t.length; i++) if (skipMap[start + i]) skip.push(i);
+        if (skip.length) entry.skip = skip;
+      }
+      sentences.push(entry);
       for (const ch of t) if (/[一-鿿]/.test(ch) && !(ch in sounds)) sounds[ch] = sameSoundChars(idx, ch);
     }
   }

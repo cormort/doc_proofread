@@ -41,10 +41,13 @@ async function unzipEntry(buffer, targetName) {
     p += 46 + nameLen + extraLen + commentLen;
 
     if (name !== targetName) continue;
-    if (view.getUint32(localOffset, true) !== 0x04034b50) throw new Error('ZIP 本機標頭損毀');
+    if (localOffset + 30 > bytes.length || view.getUint32(localOffset, true) !== 0x04034b50) {
+      throw new Error('ZIP 本機標頭損毀');
+    }
     const lNameLen = view.getUint16(localOffset + 26, true);
     const lExtraLen = view.getUint16(localOffset + 28, true);
     const dataStart = localOffset + 30 + lNameLen + lExtraLen;
+    if (dataStart + compSize > bytes.length) throw new Error('ZIP 檔案內容截斷');
     const comp = bytes.subarray(dataStart, dataStart + compSize);
     if (method === 0) return comp;
     if (method === 8) return inflateRaw(comp);
@@ -55,17 +58,20 @@ async function unzipEntry(buffer, targetName) {
 
 function decodeXmlEntities(s) {
   return s
-    .replaceAll('&amp;', '&')
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
     .replaceAll('&lt;', '<')
     .replaceAll('&gt;', '>')
     .replaceAll('&quot;', '"')
-    .replaceAll('&apos;', "'");
+    .replaceAll('&apos;', "'")
+    .replaceAll('&amp;', '&');
 }
 
 function extractDocxXmlText(xml) {
-  // 每個 <w:p ...> 視為一行，表格同列儲存格之間加空白，保留段落結構
+  // 每個非空 <w:p ...> 視為一行，保留段落結構；先移除自閉合空段落避免吃掉後續內容
+  const cleaned = xml.replace(/<w:p\b[^>]*\/>/g, '');
   const paras = [];
-  for (const pm of xml.matchAll(/<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g)) {
+  for (const pm of cleaned.matchAll(/<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g)) {
     const inner = pm[1].replace(/<w:tab\b[^>]*\/>/g, '\t').replace(/<w:br\b[^>]*\/>/g, '\n');
     const texts = [];
     for (const tm of inner.matchAll(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g)) {

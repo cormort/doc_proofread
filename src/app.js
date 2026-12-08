@@ -34,9 +34,14 @@ $('customRules').oninput = () => {
   try { localStorage.setItem(CUSTOM_KEY, $('customRules').value); } catch {}
 };
 
+let cachedCustomKey = null;
+let cachedRules = null;
 function currentRules(baseRulesText) {
   const custom = $('customRules').value || '';
-  return parseRules(`${baseRulesText}\n${custom}`);
+  if (cachedRules && cachedCustomKey === custom) return cachedRules;
+  cachedCustomKey = custom;
+  cachedRules = parseRules(`${baseRulesText}\n${custom}`);
+  return cachedRules;
 }
 
 status.textContent = '載入公文與台灣詞庫中…';
@@ -163,6 +168,9 @@ function ensureBertWorker() {
     const msg = e.message || '語意模型 worker 載入失敗（請檢查網路或改用「匯入 BERT」）';
     status.textContent = msg;
     $('semantic').disabled = false;
+    bertWorker = null;
+    bertReady = false;
+    bertLoadPromise = null;
     if (pendingScore) { const { reject } = pendingScore; pendingScore = null; reject(new Error(msg)); }
   };
   bertWorker.onmessage = e => {
@@ -243,7 +251,7 @@ $('semantic').onclick = async () => {
     await loadBertModel();
     const { pieces: candPieces, tasks } = collectSemanticTasks(srcText, currentRules(baseRulesText), idx, getOptions());
     input.hidden = true; view.hidden = false; $('edit').hidden = false; $('check').hidden = true;
-    const detect = collectDetectSentences(srcText, idx);
+    const detect = collectDetectSentences(srcText, idx, candPieces);
     cancelBertJob();
     const jobId = ++bertJobSeq;
     activeBertJob = jobId;
@@ -267,6 +275,7 @@ $('edit').onclick = () => {
   cancelBertJob();
   input.value = joinPieces(pieces);
   input.hidden = false; view.hidden = true; $('edit').hidden = true; $('check').hidden = false; pop.hidden = true;
+  $('acceptAll').disabled = true;
   status.textContent = '';
 };
 

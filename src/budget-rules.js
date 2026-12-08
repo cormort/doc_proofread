@@ -128,8 +128,8 @@ export function checkBudgetNotices(text, { targetYear = '', checkParens = true, 
     }
     for (const m of text.matchAll(INT_NO_COMMA_RE)) {
       const n = m[1];
-      if (/^(19|20)\d{2}$/.test(n)) continue;
-      const fixed = Number(n).toLocaleString('en-US');
+      if (/^(19|20)\d{2}$/.test(n) || /^0\d+$/.test(n)) continue;
+      const fixed = n.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
       if (fixed !== n) {
         alerts.push({ start: m.index, end: m.index + n.length, from: n, to: fixed, kind: 'notice', note: '4 位以上數字缺千分位逗號', cands: [fixed] });
       }

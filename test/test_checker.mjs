@@ -6,6 +6,7 @@ import {
   parseRules,
   findSuggestions,
   joinPieces,
+  candidates,
   collectSemanticTasks,
   applySemanticScores,
   collectDetectSentences,
@@ -59,9 +60,15 @@ assert.deepStrictEqual(sugg(numGood), []);
 // 無縮排（.docx 匯入）不誤報；重新從「一」開始視為新清單
 const numFlat = checkBudgetNotices('一、甲\n（一）乙\n（二）丙\n二、丁\n一、新清單', { checkFormat: false, checkParens: false });
 assert.deepStrictEqual(sugg(numFlat), []);
-// 文號、電話、型號不報千分位
-const numIds = checkBudgetNotices('字第1140012345號，電話02-2345-6789，ISO 9001', { checkNumbering: false });
+// 文號、電話、型號、前導零代碼不報千分位；超長整數精確補逗號
+const numIds = checkBudgetNotices('字第1140012345號，電話02-2345-6789，ISO 9001，代碼0050', { checkNumbering: false });
 assert.deepStrictEqual(sugg(numIds), []);
+const bigIntNotice = checkBudgetNotices('總計12345678901234567890元', { checkNumbering: false });
+assert.deepStrictEqual(sugg(bigIntNotice), ['notice:12345678901234567890→12,345,678,901,234,567,890']);
+
+// 單字同音候選查詢（索引查表）
+const singleCands = candidates(idx, '縱', null, 6, '追', '進度');
+assert.ok(singleCands.includes('蹤'), '單字同音候選應包含「蹤」');
 
 // 3. 書面易混字 BERT 任務收集與評分
 const semText = '我們必須在三確認，這筆經費已經編例完成。';
@@ -82,12 +89,15 @@ const det = collectDetectSentences(dText, idx);
 assert.deepStrictEqual(det.sentences.map(s => [s.start, s.text]), [[0, '計劃追縱進度。'], [8, '配和辦理']]);
 assert.ok(det.sounds['縱'].includes('蹤') && det.sounds['和'].includes('合'));
 const base = findSuggestions(dText, rules, idx, { budgetMode: false, checkHomophones: false });
+const detSkip = collectDetectSentences(dText, idx, base);
+assert.deepStrictEqual(detSkip.sentences[0].skip, [0, 1], '已標記為 replace 的「計劃」應在逐字偵測時跳過');
+assert.strictEqual(detSkip.sentences[1].skip, undefined);
 const dOut = applyDetections(base, [{ pos: 1, to: '畫', cands: ['畫'] }, { pos: 3, to: '蹤', cands: ['蹤'] }, { pos: 9, to: '合', cands: ['合'] }]);
 assert.deepStrictEqual(sugg(dOut), ['replace:計劃→計畫', 'semantic:縱→蹤', 'semantic:和→合']);
 assert.strictEqual(joinPieces(dOut), dText);
 
-// 4. .docx XML 與最小 ZIP 解壓測試
-const xml = '<w:document><w:body><w:p><w:r><w:t>115年度總預算</w:t></w:r></w:p><w:p><w:r><w:t>歲出計畫說明</w:t></w:r></w:p></w:body></w:document>';
+// 4. .docx XML 與最小 ZIP 解壓測試（含自閉合 <w:p/> 與數值 XML 實體）
+const xml = '<w:document><w:body><w:p/><w:p><w:r><w:t>115年度總預算</w:t></w:r></w:p><w:p><w:r><w:t>歲出&#x8A08;&#30059;說明</w:t></w:r></w:p></w:body></w:document>';
 assert.strictEqual(extractDocxXmlText(xml), '115年度總預算\n歲出計畫說明');
 
 // 構造最小 Deflate ZIP（含 word/document.xml）測 extractDocx

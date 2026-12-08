@@ -37,14 +37,29 @@ function buildIndex(tsv) {
   let total = 0;
   const add = (map, key, w) => { const list = map.get(key); if (list) list.push(w); else map.set(key, [w]); };
 
-  for (const line of tsv.split('\n')) {
-    if (!line || line[0] === '#') continue;
-    const [w, rs, n] = line.split('\t');
-    const count = +n || 0;
+  let pos = 0;
+  const len = tsv.length;
+  while (pos < len) {
+    let nl = tsv.indexOf('\n', pos);
+    if (nl < 0) nl = len;
+    const end = nl > pos && tsv.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+    const line = tsv.slice(pos, end);
+    pos = nl + 1;
+    if (!line || line.charCodeAt(0) === 35) continue;
+
+    const t1 = line.indexOf('\t');
+    if (t1 < 0) continue;
+    const w = line.slice(0, t1);
+    const t2 = line.indexOf('\t', t1 + 1);
+    const rs = t2 < 0 ? line.slice(t1 + 1) : line.slice(t1 + 1, t2);
+    const count = t2 < 0 ? 0 : (+line.slice(t2 + 1) || 0);
     total += count;
+
     // 保護詞（讀音留空）：只認成詞、不當替換候選。台／臺兩種寫法都認，避免逐字稿或公報寫法不同就失去保護
     if (!rs) {
-      for (const v of new Set([w, w.replaceAll('台', '臺'), w.replaceAll('臺', '台')])) words.add(v);
+      words.add(w);
+      if (w.includes('台')) words.add(w.replaceAll('台', '臺'));
+      if (w.includes('臺')) words.add(w.replaceAll('臺', '台'));
       continue;
     }
     if (w.length === 1) {
@@ -55,13 +70,14 @@ function buildIndex(tsv) {
       continue;
     }
     // McBopomofo 多收「台」；逐字稿經 OpenCC 臺灣化後是「臺」，兩種都要認得，否則臺北會被改成台北
-    for (const v of new Set([w, w.replaceAll('台', '臺')])) {
+    const variants = w.includes('台') ? [w, w.replaceAll('台', '臺')] : [w];
+    const rsArr = rs.split(';');
+    for (const v of variants) {
       words.add(v);
       freq.set(v, Math.max(freq.get(v) || 0, count));
-      for (const r of rs.split(';')) {
-        const syl = r.split(' ');
-        add(exact, syl.join(' '), v);
-        add(loose, toneless(syl), v);
+      for (const r of rsArr) {
+        add(exact, r, v);
+        add(loose, r.replace(TONES, ''), v);
       }
     }
   }

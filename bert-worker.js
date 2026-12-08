@@ -165,43 +165,89 @@ async function importLocal(modelBuf, vocabText) {
 async function detectChars(jobId, { sentences, sounds, threshold }, done, total) {
   const vocab = state.vocab;
   const tokOf = c => vocab.map.get(c.toLowerCase()) ?? vocab.unk;
+  const soundToks = Object.create(null);
+  for (const [ch, list] of Object.entries(sounds)) {
+    const mapped = [];
+    for (const c of list) {
+      const t = vocab.map.get(c);
+      if (t !== undefined) mapped.push([c, t]);
+    }
+    if (mapped.length) soundToks[ch] = mapped;
+  }
   const out = [];
   const DBATCH = 16;
+  const MASK_GAP = 12;
+  const MAX_MASKS_PER_ROW = 8;
   for (const s of sentences) {
     const chars = [...s.text];
     if (chars.length !== s.text.length) continue;   // ponytail: 含 BMP 外字的句子略過，位置對不上
     const base = [vocab.cls, ...chars.map(tokOf), vocab.sep];
-    const pos = chars.map((c, i) => i).filter(i => sounds[chars[i]]?.length);
-    for (let b = 0; b < pos.length; b += DBATCH) {
+    const skipSet = s.skip?.length ? new Set(s.skip) : null;
+    const pos = chars.map((c, i) => i).filter(i => soundToks[chars[i]] && !(skipSet && skipSet.has(i)));
+    if (!pos.length) continue;
+
+    // 同一句內相距 >= MASK_GAP 的位置合併到同一列多點 [MASK]，大幅減少前向傳播次數
+    const rows = [];
+    const remaining = [...pos];
+    while (remaining.length) {
+      const row = [];
+      let last = -MASK_GAP;
+      for (let i = 0; i < remaining.length; ) {
+        if (remaining[i] - last >= MASK_GAP && row.length < MAX_MASKS_PER_ROW) {
+          last = remaining[i];
+          row.push(remaining.splice(i, 1)[0]);
+        } else {
+          i++;
+        }
+      }
+      rows.push(row);
+    }
+
+    const L = base.length;
+    const fullMask = new BigInt64Array(DBATCH * L).fill(1n);
+    const fullTti = new BigInt64Array(DBATCH * L);
+    for (let b = 0; b < rows.length; b += DBATCH) {
       if (cancelledJob === jobId) { send({ type: 'cancelled', jobId }); return null; }
-      const sub = pos.slice(b, b + DBATCH);
-      const L = base.length, B = sub.length;
-      const ids = new BigInt64Array(B * L), mask = new BigInt64Array(B * L).fill(1n), tti = new BigInt64Array(B * L);
-      sub.forEach((p, i) => base.forEach((v, j) => { ids[i * L + j] = BigInt(j === p + 1 ? vocab.mask : v); }));
+      const sub = rows.slice(b, b + DBATCH);
+      const B = sub.length;
+      const ids = new BigInt64Array(B * L);
+      const mask = B === DBATCH ? fullMask : fullMask.subarray(0, B * L);
+      const tti = B === DBATCH ? fullTti : fullTti.subarray(0, B * L);
+      for (let i = 0; i < B; i++) {
+        const rowBase = i * L;
+        for (let j = 0; j < L; j++) ids[rowBase + j] = BigInt(base[j]);
+        for (const p of sub[i]) ids[rowBase + p + 1] = BigInt(vocab.mask);
+      }
       const res = await state.session.run({
         input_ids: new ort.Tensor('int64', ids, [B, L]),
         attention_mask: new ort.Tensor('int64', mask, [B, L]),
         token_type_ids: new ort.Tensor('int64', tti, [B, L]),
       });
       const V = res.logits.dims[2];
-      sub.forEach((p, i) => {
-        const row = logSoftmaxRow(res.logits.data, (i * L + p + 1) * V, V);
-        const orig = row[base[p + 1]];
-        const ranked = sounds[chars[p]]
-          .map(c => [c, vocab.map.get(c)]).filter(([, t]) => t !== undefined)
-          .map(([c, t]) => [c, row[t]]).sort((x, y) => y[1] - x[1]);
-        if (ranked.length && ranked[0][1] - orig >= threshold) {
-          out.push({ pos: s.start + p, to: ranked[0][0], cands: ranked.slice(0, 6).map(x => x[0]) });
+      const logitsData = res.logits.data;
+      let batchCount = 0;
+      for (let i = 0; i < B; i++) {
+        for (const p of sub[i]) {
+          batchCount++;
+          const rowOffset = (i * L + p + 1) * V;
+          const lse = logSumExp(logitsData, rowOffset, V);
+          const orig = logitsData[rowOffset + base[p + 1]] - lse;
+          const ranked = soundToks[chars[p]]
+            .map(([c, t]) => [c, logitsData[rowOffset + t] - lse]).sort((x, y) => y[1] - x[1]);
+          if (ranked.length && ranked[0][1] - orig >= threshold) {
+            out.push({ pos: s.start + p, to: ranked[0][0], cands: ranked.slice(0, 6).map(x => x[0]) });
+          }
         }
-      });
-      done += B;
+      }
+      res.logits.dispose?.();
+      done += batchCount;
       send({ type: 'progress', phase: 'score', jobId, done, total });
     }
   }
   return out;
 }
 
-function logSoftmaxRow(data, offset, size) {
+function logSumExp(data, offset, size) {
   let max = -Infinity;
   for (let i = 0; i < size; i++) {
     const v = data[offset + i];
@@ -209,10 +255,7 @@ function logSoftmaxRow(data, offset, size) {
   }
   let sum = 0;
   for (let i = 0; i < size; i++) sum += Math.exp(data[offset + i] - max);
-  const logSum = max + Math.log(sum);
-  const out = new Float32Array(size);
-  for (let i = 0; i < size; i++) out[i] = data[offset + i] - logSum;
-  return out;
+  return max + Math.log(sum);
 }
 
 async function scoreTasks(jobId, tasks, detect) {
@@ -231,7 +274,12 @@ async function scoreTasks(jobId, tasks, detect) {
   }
 
   const results = [];
-  const detectTotal = detect ? detect.sentences.reduce((n, s) => n + [...s.text].filter(c => c in detect.sounds).length, 0) : 0;
+  const detectTotal = detect ? detect.sentences.reduce((n, s) => {
+    const sk = s.skip?.length ? new Set(s.skip) : null;
+    let cnt = 0;
+    for (let i = 0; i < s.text.length; i++) if (s.text[i] in detect.sounds && !(sk && sk.has(i))) cnt++;
+    return n + cnt;
+  }, 0) : 0;
   const total = prepared.length + detectTotal;
   for (let b = 0; b < prepared.length; b += BATCH) {
     if (cancelledJob === jobId) {
@@ -273,19 +321,22 @@ async function scoreTasks(jobId, tasks, detect) {
 
     for (let i = 0; i < bSize; i++) {
       const item = sub[i];
-      const posLogs = [];
+      const rowOffsets = [];
+      const rowLse = [];
       for (let k = 0; k < item.ln; k++) {
         const rowOffset = (i * maxLen + item.maskPos + k) * vocabSize;
-        posLogs.push(logSoftmaxRow(data, rowOffset, vocabSize));
+        rowOffsets.push(rowOffset);
+        rowLse.push(logSumExp(data, rowOffset, vocabSize));
       }
       const scores = {};
       for (const [c, toks] of item.candToks) {
         let sum = 0;
-        for (let k = 0; k < item.ln; k++) sum += posLogs[k][toks[k]];
+        for (let k = 0; k < item.ln; k++) sum += data[rowOffsets[k] + toks[k]] - rowLse[k];
         scores[c] = sum;
       }
       results.push({ id: item.id, scores });
     }
+    logits.dispose?.();
     send({ type: 'progress', phase: 'score', jobId, done: Math.min(b + bSize, total), total });
   }
   const detections = detect ? await detectChars(jobId, detect, prepared.length, total) : [];

@@ -29,15 +29,28 @@ self.addEventListener('activate', e => {
   );
 });
 
+function withCrossOriginIsolation(resp) {
+  if (!resp || resp.status === 0 || resp.type === 'opaque') return resp;
+  const headers = new Headers(resp.headers);
+  headers.set('Cross-Origin-Opener-Policy', 'same-origin');
+  headers.set('Cross-Origin-Embedder-Policy', 'credentialless');
+  return new Response(resp.body, { status: resp.status, statusText: resp.statusText, headers });
+}
+
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (url.origin !== location.origin || e.request.method !== 'GET') return;
   // ponytail: 全部 network-first（GitHub Pages 有 ETag，重驗只回 304）；離線才用快取。
   // 原本 .txt/.tsv 走 cache-first 且快取名永不變，字典更新永遠到不了舊使用者。
+  // 導覽請求加上 COOP/COEP，讓靜態託管也能啟用 crossOriginIsolated 多執行緒 WASM。
+  const isNav = e.request.mode === 'navigate';
   e.respondWith(
     fetch(e.request).then(r => {
       if (r.ok) { const cl = r.clone(); caches.open(CACHE).then(c => c.put(e.request, cl)); }
-      return r;
-    }).catch(() => caches.match(e.request))
+      return isNav ? withCrossOriginIsolation(r) : r;
+    }).catch(async () => {
+      const cached = await caches.match(e.request);
+      return isNav ? withCrossOriginIsolation(cached) : cached;
+    })
   );
 });
